@@ -1,6 +1,6 @@
 import type { SVGProps } from "react";
 
-export type IconName = "camera" | "plus" | "upload" | "photo" | "queue" | "check" | "chevron-left" | "chevron-right" | "arrow-right" | "download" | "refresh" | "trash" | "logout" | "close" | "sparkles";
+export type IconName = "camera" | "plus" | "upload" | "photo" | "queue" | "check" | "chevron-left" | "chevron-right" | "arrow-right" | "download" | "refresh" | "trash" | "logout" | "close" | "sparkles" | "printer" | "scissors" | "swap";
 const paths: Record<IconName, React.ReactNode> = {
   camera: <><path d="M14.5 4h-5L7.8 7H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2.8z"/><circle cx="12" cy="13.5" r="3.5"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
@@ -17,6 +17,9 @@ const paths: Record<IconName, React.ReactNode> = {
   logout: <><path d="M10 4H5v16h5M9 12h12m-4-4 4 4-4 4"/></>,
   close: <path d="m6 6 12 12M18 6 6 18"/>,
   sparkles: <><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/><path d="M20 2v4m-2-2h4"/></>,
+  printer: <><path d="M6 9V4h12v5"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="6" rx="1"/></>,
+  scissors: <><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></>,
+  swap: <><path d="M7 16V4m0 0-3 3m3-3 3 3M17 8v12m0 0-3-3m3 3 3-3"/></>,
 };
 
 export default function Icon({ name, size = 20, ...props }: SVGProps<SVGSVGElement> & { name: IconName; size?: number }) {

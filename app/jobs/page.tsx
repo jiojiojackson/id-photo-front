@@ -6,8 +6,9 @@ import AppShell from "@/components/AppShell";
 import Icon from "@/components/Icon";
 import Pagination, { emptyPagination, type PaginationData } from "@/components/Pagination";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { formatJobUnit } from "@/lib/dimensions";
 
-type Job = { id: string; width: number; height: number; status: string; created_at: string; error?: string | null };
+type Job = { id: string; width: number; height: number; unit?: string | null; status: string; created_at: string; error?: string | null };
 type Counts = { queued: number; processing: number; completed: number; failed: number; total: number };
 const FILTERS = [["", "全部"], ["queued", "等待中"], ["processing", "处理中"], ["completed", "已完成"], ["failed", "失败"]];
 const LABELS: Record<string, string> = { queued: "等待中", processing: "处理中", completed: "已完成", failed: "处理失败" };
@@ -105,7 +106,7 @@ export default function JobsPage() {
       <div className="filter-strip" role="group" aria-label="任务状态筛选">{FILTERS.map(([value, label]) => <button key={value} className={filter === value ? "active" : ""} aria-pressed={filter === value} onClick={() => { setFilter(value); setPage(1); }}>{label}</button>)}</div>
       <div className="job-table-head"><span>照片尺寸</span><span>创建时间</span><span>状态</span><span>操作</span></div>
       {loading && !jobs.length ? <div className="empty-state"><div className="spinner" /><p>正在读取任务…</p></div> : !jobs.length ? <div className="empty-state"><div className="empty-icon"><Icon name="queue" size={28} /></div><h3>{filter ? "这里暂时没有任务" : "还没有开始的故事"}</h3><p>{filter ? "试试查看其他状态的任务。" : "上传一张照片，制作你的第一张证件照。"}</p>{!filter && <Link className="secondary-action" href="/create"><Icon name="plus" size={17} />开始制作</Link>}</div> : <div className="job-list">{jobs.map(job => <div className="job-row" key={job.id}>
-        <div className="job-size"><span className="job-photo-icon"><Icon name="photo" size={21} /></span><div><strong>{job.width} × {job.height}<small> px</small></strong><span>{job.status === "queued" ? "等待制作" : "高清证件照"}</span></div></div>
+        <div className="job-size"><span className="job-photo-icon"><Icon name="photo" size={21} /></span><div><strong>{job.width} × {job.height}<small> {formatJobUnit(job.unit)}</small></strong><span>{job.status === "queued" ? "等待制作" : "高清证件照"}</span></div></div>
         <time dateTime={job.created_at}>{date(job.created_at)}</time>
         <span className={`job-status ${job.status}`}><i />{LABELS[job.status]}</span>
         <div className="job-row-action">{job.status === "completed" ? <Link className="text-action" href={`/results?job=${encodeURIComponent(job.id)}`}>查看照片<Icon name="chevron-right" size={16} /></Link> : <span className="muted">{job.status === "failed" ? "需重新制作" : "等待完成"}</span>}</div>

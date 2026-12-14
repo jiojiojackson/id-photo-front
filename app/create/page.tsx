@@ -4,12 +4,8 @@ import { ChangeEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import AppShell from "@/components/AppShell";
 import Icon from "@/components/Icon";
+import { ID_PHOTO_MM_PRESETS, parseMmDimension } from "@/lib/dimensions";
 
-const PRESETS = [
-  { name: "一寸 · 295 × 413", width: 295, height: 413 },
-  { name: "高清 · 600 × 800", width: 600, height: 800 },
-  { name: "标准 · 300 × 400", width: 300, height: 400 },
-];
 const MAX_IMAGE_DIMENSION = 2000;
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
@@ -28,19 +24,14 @@ async function compressImage(file: File): Promise<File> {
   const ctx = canvas.getContext("2d");
   if (!ctx) { bitmap.close(); throw new Error("浏览器不支持图片处理"); }
   ctx.drawImage(bitmap, 0, 0, width, height); bitmap.close();
-  let quality = 0.85, blob: Blob | null = null;
+  let quality = 0.92, blob: Blob | null = null;
   for (let i = 0; i < 6; i += 1) {
     blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
     if (!blob || blob.size <= MAX_UPLOAD_BYTES) break;
-    quality -= 0.1;
+    quality -= 0.08;
   }
   if (!blob || blob.size > MAX_UPLOAD_BYTES) throw new Error("照片压缩后仍然超过 2 MB");
   return new File([blob], "id-photo-upload.jpg", { type: "image/jpeg", lastModified: Date.now() });
-}
-
-function parseDimension(value: string) {
-  const n = Number(value);
-  return Number.isInteger(n) && n >= 100 && n <= 3000 ? n : null;
 }
 
 export default function CreatePage() {
@@ -49,9 +40,9 @@ export default function CreatePage() {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
   const [sizes, setSizes] = useState<SizeDraft[]>([
-    { width: "295", height: "413" },
-    { width: "600", height: "800" },
-    { width: "300", height: "400" },
+    { width: "25", height: "35" },
+    { width: "30", height: "40" },
+    { width: "35", height: "45" },
   ]);
   const [submitting, setSubmitting] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -78,9 +69,9 @@ export default function CreatePage() {
 
   async function submitJobs() {
     if (!file) { setError("请先选择照片"); return; }
-    const parsed = sizes.map(s => ({ width: parseDimension(s.width), height: parseDimension(s.height) }));
+    const parsed = sizes.map(s => ({ width: parseMmDimension(s.width), height: parseMmDimension(s.height) }));
     if (parsed.some(s => s.width === null || s.height === null)) {
-      setError("尺寸必须是 100～3000 的整数。输入框可以删除后重新输入，提交前必须填写有效数字。");
+      setError("尺寸必须是 10～300 mm 的整数。输入框可以删除后重新输入，提交前必须填写有效数字。");
       return;
     }
     setSubmitting(true); setError("");
@@ -89,6 +80,7 @@ export default function CreatePage() {
       const form = new FormData();
       form.append("image", compressed);
       form.append("sizes", JSON.stringify(parsed));
+      form.append("unit", "mm");
       form.append("dpi", "300");
       const response = await fetch("/api/jobs/submit", { method: "POST", body: form });
       const data = await response.json().catch(() => null);
@@ -118,17 +110,17 @@ export default function CreatePage() {
           <div className="size-list">
             {sizes.map((size, index) => (
               <div className="size-card" key={index}>
-                <div className="size-card-head"><strong>尺寸 {String(index + 1).padStart(2, "0")}</strong><div><select aria-label={`尺寸 ${index + 1} 预设`} value={PRESETS.some(p => String(p.width) === size.width && String(p.height) === size.height) ? `${size.width}x${size.height}` : "custom"} onChange={e => { const p = PRESETS.find(p => `${p.width}x${p.height}` === e.target.value); if (p) applyPreset(index, p.width, p.height); }}><option value="custom">自定义</option>{PRESETS.map(p => <option key={p.name} value={`${p.width}x${p.height}`}>{p.name}</option>)}</select><button type="button" className="icon-button remove-size" aria-label={`移除尺寸 ${index + 1}`} disabled={sizes.length === 1} onClick={() => setSizes(current => current.filter((_, i) => i !== index))}><Icon name="close" size={16} /></button></div></div>
+                <div className="size-card-head"><strong>尺寸 {String(index + 1).padStart(2, "0")}</strong><div><select aria-label={`尺寸 ${index + 1} 预设`} value={ID_PHOTO_MM_PRESETS.some(p => String(p.width) === size.width && String(p.height) === size.height) ? `${size.width}x${size.height}` : "custom"} onChange={e => { const p = ID_PHOTO_MM_PRESETS.find(p => `${p.width}x${p.height}` === e.target.value); if (p) applyPreset(index, p.width, p.height); }}><option value="custom">自定义</option>{ID_PHOTO_MM_PRESETS.map(p => <option key={p.name} value={`${p.width}x${p.height}`}>{p.name}</option>)}</select><button type="button" className="icon-button remove-size" aria-label={`移除尺寸 ${index + 1}`} disabled={sizes.length === 1} onClick={() => setSizes(current => current.filter((_, i) => i !== index))}><Icon name="close" size={16} /></button></div></div>
                 <div className="dimension-inputs">
-                  <label>宽度 <span>px</span><input aria-label={`尺寸 ${index + 1} 宽度`} type="number" min="100" max="3000" inputMode="numeric" value={size.width} onChange={e => setSize(index, "width", e.target.value)} placeholder="宽度" /></label>
+                  <label>宽度 <span>mm</span><input aria-label={`尺寸 ${index + 1} 宽度`} type="number" min="10" max="300" inputMode="numeric" value={size.width} onChange={e => setSize(index, "width", e.target.value)} placeholder="宽度" /></label>
                   <span>×</span>
-                  <label>高度 <span>px</span><input aria-label={`尺寸 ${index + 1} 高度`} type="number" min="100" max="3000" inputMode="numeric" value={size.height} onChange={e => setSize(index, "height", e.target.value)} placeholder="高度" /></label>
+                  <label>高度 <span>mm</span><input aria-label={`尺寸 ${index + 1} 高度`} type="number" min="10" max="300" inputMode="numeric" value={size.height} onChange={e => setSize(index, "height", e.target.value)} placeholder="高度" /></label>
                 </div>
               </div>
             ))}
           </div>
-          <button type="button" className="add-size" disabled={sizes.length >= 10} onClick={() => setSizes(current => [...current, { width: "295", height: "413" }])}><Icon name="plus" size={17} />{sizes.length >= 10 ? "已添加 10 个尺寸" : "添加一个尺寸"}</button>
-          <p className="field-note">输入 100–3000 px 的整数。按所选比例生成高清照片。</p>
+          <button type="button" className="add-size" disabled={sizes.length >= 10} onClick={() => setSizes(current => [...current, { width: "25", height: "35" }])}><Icon name="plus" size={17} />{sizes.length >= 10 ? "已添加 10 个尺寸" : "添加一个尺寸"}</button>
+          <p className="field-note">输入 10–300 mm 的整数。实际按所选尺寸比例提取最高像素生成高清照片。</p>
         </div>
       </section>
       {error && <div className="error" role="alert">{error}</div>}

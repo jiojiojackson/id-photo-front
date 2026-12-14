@@ -2,21 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { sql } from "@/lib/db";
 import { inputKey, outputKey, putObject } from "@/lib/r2";
 import { enqueueJob } from "@/lib/queue";
+import { parseMmDimension, parsePxDimension } from "@/lib/dimensions";
 
 export const runtime = "nodejs";
 
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
-
-function validDimension(value: unknown) {
-  const n = Number(value);
-  return Number.isInteger(n) && n >= 100 && n <= 3000 ? n : null;
-}
 
 export async function POST(request: NextRequest) {
   try {
     const form = await request.formData();
     const image = form.get("image");
     const sizesRaw = form.get("sizes");
+    const unit = form.get("unit") === "px" ? "px" : "mm";
     const dpi = Number(form.get("dpi") || 300);
     const background = String(form.get("background") || "#ffffff");
 
@@ -24,11 +21,12 @@ export async function POST(request: NextRequest) {
     if (image.size === 0 || !image.type.startsWith("image/")) return NextResponse.json({ error: "请选择有效的照片" }, { status: 400 });
     if (image.size > MAX_UPLOAD_BYTES) return NextResponse.json({ error: "照片压缩后仍超过 2 MB" }, { status: 413 });
 
+    const parseDimension = unit === "mm" ? parseMmDimension : parsePxDimension;
     let sizes: Array<{ width: number; height: number }>;
     try { sizes = JSON.parse(String(sizesRaw || "[]")); } catch { sizes = []; }
     if (!Array.isArray(sizes)) return NextResponse.json({ error: "尺寸格式不正确" }, { status: 400 });
     sizes = sizes
-      .map((s) => ({ width: validDimension(s?.width), height: validDimension(s?.height) }))
+      .map((s) => ({ width: parseDimension(s?.width), height: parseDimension(s?.height) }))
       .filter((s): s is { width: number; height: number } => s.width !== null && s.height !== null);
     if (!sizes.length || sizes.length > 10) return NextResponse.json({ error: "请选择 1～10 个有效尺寸" }, { status: 400 });
 
@@ -49,7 +47,7 @@ export async function POST(request: NextRequest) {
           INSERT INTO photo_jobs
             (id, request_id, width, height, unit, dpi, background, input_key, output_key)
           VALUES
-            (${jobId}, ${requestId}, ${size.width}, ${size.height}, 'px', ${Number.isInteger(dpi) ? dpi : 300}, ${background}, ${originalKey}, ${outputKey(jobId)})
+            (${jobId}, ${requestId}, ${size.width}, ${size.height}, ${unit}, ${Number.isInteger(dpi) ? dpi : 300}, ${background}, ${originalKey}, ${outputKey(jobId)})
         `;
       }
     });

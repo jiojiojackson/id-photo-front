@@ -3,6 +3,7 @@ import { receive, PHOTO_QUEUE_CONSUMER, PHOTO_QUEUE_NAME } from "@/lib/queue";
 import { sql } from "@/lib/db";
 import { createPresignedUrl } from "@/lib/r2";
 import { authenticateWorker } from "@/lib/worker-auth";
+import { toWorkerPixels } from "@/lib/dimensions";
 
 export const runtime = "nodejs";
 
@@ -84,16 +85,19 @@ async function responseFor(job: any, workerRunId: string) {
 
   await touchWorkerRun(workerRunId);
 
+  const dpi = Number(job.dpi || 300);
+  const pixelSize = toWorkerPixels(Number(job.width), Number(job.height), job.unit, dpi);
+
   return NextResponse.json({
     status: "job",
     workerRunId,
     job: {
       id: job.id,
       requestId: job.request_id,
-      width: Number(job.width),
-      height: Number(job.height),
-      unit: job.unit,
-      dpi: Number(job.dpi),
+      width: pixelSize.width,
+      height: pixelSize.height,
+      unit: "px",
+      dpi,
       background: job.background,
       inputUrl,
       outputUrl,

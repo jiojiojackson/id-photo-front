@@ -211,7 +211,42 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .custom-color input::-webkit-color-swatch { border: 1px solid #00000018; border-radius: 6px; }
 .edit-note { font-size: 10px; color: #86868b; margin-top: 13px; line-height: 1.7; }
 .download-action { width: 100%; margin-top: 24px; font-size: 13px; padding-left: 10px; padding-right: 10px; }
-.download-note { text-align: center; font-size: 10px; color: #86868b; margin-top: 10px; }
+.print-entry-action { width: 100%; margin-top: 10px; font-size: 13px; padding-left: 10px; padding-right: 10px; color: var(--blue); border-color: #cfe1f8; background: #f6faff; }
+.print-entry-action:not(:disabled):hover { background: #edf5ff; border-color: #b7d5f7; }
+.download-note { text-align: center; font-size: 10px; color: #86868b; margin-top: 10px; line-height: 1.6; }
+.print-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 268px; gap: 24px; align-items: start; }
+.print-sheet-stage { height: 480px; padding: 20px; background: #ececf1; }
+.print-sheet-stage canvas { box-shadow: 0 10px 30px #0000001f; border: 1px solid #d7d7de; }
+.print-stage-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; color: var(--muted); padding: 20px; }
+.print-stage-empty strong { font-size: 13px; color: var(--ink); font-weight: 550; }
+.print-stage-empty span { font-size: 11px; }
+.print-specs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.print-specs > div { background: #f7f7f9; border: 1px solid #efeff3; border-radius: 10px; padding: 10px 12px; }
+.print-specs span { display: block; font-size: 10px; color: #86868b; }
+.print-specs strong { display: block; font-size: 12px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.print-controls { display: flex; flex-direction: column; gap: 16px; }
+.print-control-group { padding-bottom: 14px; border-bottom: 1px solid #f0f0f4; }
+.print-control-group:last-of-type { border-bottom: 0; padding-bottom: 0; }
+.print-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.print-group-head strong { font-size: 13px; font-weight: 600; }
+.swap-button { min-height: 28px; padding: 2px 6px; font-size: 11px; }
+.print-preset-select { width: 100%; height: 40px; padding: 8px 10px; font-size: 12px; border: 1px solid #dfdfe6; border-radius: 9px; background: #fafafc; margin-bottom: 10px; }
+.print-dimension-inputs input { height: 40px; font-size: 15px; }
+.inline-warn { margin-top: 8px; font-size: 11px; color: #c64c44; }
+.segmented-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; background: #f2f2f5; padding: 4px; border-radius: 10px; }
+.segmented-tabs button { border: 0; background: transparent; border-radius: 7px; padding: 7px 4px; font-size: 11px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 2px; line-height: 1.3; }
+.segmented-tabs button small { font-size: 10px; color: #86868b; font-variant-numeric: tabular-nums; }
+.segmented-tabs button.active { background: #fff; color: var(--ink); font-weight: 600; box-shadow: 0 1px 4px #0000000d; }
+.segmented-tabs button.active small { color: var(--blue); }
+.cutline-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.cutline-toggle > span { display: flex; flex-direction: column; gap: 3px; }
+.cutline-toggle strong { font-size: 13px; font-weight: 600; }
+.cutline-toggle small { font-size: 10px; color: #86868b; line-height: 1.5; }
+.cutline-toggle input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--blue); flex-shrink: 0; cursor: pointer; }
+.print-color-grid { gap: 10px 4px; }
+.print-color-grid .color-swatch { min-height: 54px; gap: 5px; }
+.print-color-grid .color-swatch i { width: 28px; height: 28px; }
+.print-controls .download-action { margin-top: 2px; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; background: #1d1d1f4d; backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 24px; }
 .confirm-dialog { background: white; border: 1px solid #ffffff80; border-radius: 24px; width: 420px; max-width: 100%; padding: 32px; text-align: center; box-shadow: 0 20px 80px #00000026; }
 .confirm-icon { width: 62px; height: 62px; border-radius: 20px; background: #fff1f0; color: #d84138; display: flex; align-items: center; justify-content: center; margin: 0 auto 20px; }
@@ -240,12 +275,14 @@ svg { flex-shrink: 0; vertical-align: middle; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 7px #0071e310; } }
 
 @media (max-width: 1100px) {
-  .editor-workspace { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .editor-workspace, .print-workspace { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .canvas-stage { height: 400px; }
-  .color-tools { padding-top: 20px; border-top: 1px solid var(--line); }
+  .print-sheet-stage { height: 420px; }
+  .color-tools, .print-controls { padding-top: 20px; border-top: 1px solid var(--line); }
   .color-grid { grid-template-columns: repeat(8, 1fr); gap: 8px; }
   .custom-color { margin-top: 14px; }
   .download-action { margin-top: 16px; }
+  .print-controls .download-action { margin-top: 4px; }
   .upload-panel, .size-panel { padding: 24px; }
   .size-card select { max-width: 145px; }
   .footer { margin-left: 32px; margin-right: 32px; }
@@ -385,7 +422,12 @@ svg { flex-shrink: 0; vertical-align: middle; }
   .custom-color code { font-size: 11px; }
   .custom-color input { width: 30px; height: 30px; }
   .download-action { font-size: 15px; min-height: 50px; margin-top: 18px; }
+  .print-entry-action { font-size: 14px; min-height: 48px; }
   .download-note { font-size: 10px; }
+  .print-sheet-stage { height: 370px; padding: 16px; }
+  .print-specs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .print-preset-select { font-size: 16px; height: 46px; }
+  .print-dimension-inputs input { height: 46px; font-size: 16px; }
   .empty-state { padding: 48px 20px; }
   .empty-state h3 { font-size: 17px; }
   .empty-state p { font-size: 12px; }

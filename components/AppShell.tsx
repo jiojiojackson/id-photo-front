@@ -22,6 +22,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     { href: "/create", label: "制作", icon: "plus" },
     { href: "/jobs", label: "任务", icon: "queue" },
     { href: "/results", label: "照片", icon: "photo" },
+    { href: "/print", label: "打印", icon: "printer" },
   ];
   const tabs = nav.map(({ href, label, icon }) => <Link key={href} href={href} className={pathname.startsWith(href) ? "nav-tab active" : "nav-tab"} aria-current={pathname.startsWith(href) ? "page" : undefined}><Icon name={icon}/><span>{label}</span></Link>);
 
