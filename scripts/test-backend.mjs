@@ -6,7 +6,7 @@ import { test, after } from 'node:test';
 const compile = code => ts.transpileModule(code, {compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const source = fs.readFileSync(new URL('../lib/backend.ts',import.meta.url),'utf8');
 const backend = await import('data:text/javascript;base64,' + Buffer.from(compile(source)).toString('base64'));
-const keys = ['PANGOLIN_API_URL','PANGOLIN_ACCESS_TOKEN_ID','PANGOLIN_ACCESS_TOKEN','MODAL_API_URL','MODAL_BACKEND_TOKEN'];
+const keys = ['PANGOLIN_API_URL','PANGOLIN_ACCESS_TOKEN_ID','PANGOLIN_ACCESS_TOKEN','MODAL_API_URL','MODAL_BACKEND_TOKEN','WORKER_CALLBACK_ORIGIN','VERCEL_ENV','VERCEL_GIT_REPO_SLUG'];
 const original = Object.fromEntries(keys.map(key=>[key,process.env[key]]));
 after(()=>{ for(const key of keys) { if(original[key] === undefined) delete process.env[key]; else process.env[key]=original[key]; } delete globalThis.__startDependencies; });
 function configure() {
@@ -36,8 +36,9 @@ test('missing Modal configuration and arbitrary endpoint URLs are rejected',()=>
 let version=0;
 const routeSource=fs.readFileSync(new URL('../app/api/jobs/start/route.ts',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
 const routeCode=compile('const {NextResponse,sql,backendConfig,isBackendLocation,createWorkerCredential,hashWorkerCredential,credentialExpiryDate,fetch}=globalThis.__startDependencies;\n' + routeSource);
-async function start(location, active=null) {
+async function start(location, active=null, { origin='https://front.example', wakeResponses=null }={}) {
   const queries=[], wakes=[];
+  const queue=wakeResponses ? [...wakeResponses] : null;
   const tx=async(strings,...values)=>{
     const query=strings.join('?').trim();queries.push({query,values});
     if(query.startsWith('SELECT status, active_run_id'))return [{status:active ? 'starting' : 'idle',active_run_id:active ? 'existing' : null}];
@@ -50,10 +51,15 @@ async function start(location, active=null) {
     sql,backendConfig:()=>({url:new URL('https://test.modal.run'),headers:{Authorization:'Bearer dedicated-modal-token'}}),
     isBackendLocation:backend.isBackendLocation,createWorkerCredential:()=> 'a'.repeat(64),hashWorkerCredential:async()=> 'hash',credentialExpiryDate:()=>new Date(Date.now()+3600000),
     NextResponse:{json:(body,options={})=>new Response(JSON.stringify(body),{status:options.status||200})},
-    fetch:async(url,options)=>{const payload=JSON.parse(options.body);wakes.push({url:String(url),payload,headers:options.headers});return new Response(JSON.stringify({status:'started',worker_run_id:payload.worker_run_id}));},
+    fetch:async(url,options)=>{
+      const payload=JSON.parse(options.body);
+      wakes.push({url:String(url),payload,headers:options.headers});
+      if(queue && queue.length) return queue.shift()(payload);
+      return new Response(JSON.stringify({status:'started',worker_run_id:payload.worker_run_id}));
+    },
   };
   const route=await import(`data:text/javascript;base64,${Buffer.from(routeCode).toString('base64')}#${version++}`);
-  const response=await route.POST({json:async()=>location ? {backend:location} : {},nextUrl:new URL('https://front.example')});
+  const response=await route.POST({json:async()=>location ? {backend:location} : {},nextUrl:new URL(origin)});
   return {response,body:await response.json(),queries,wakes};
 }
 test('invalid backend selection never creates a run or contacts a backend',async()=>{
@@ -83,4 +89,56 @@ test('Modal cold start is not reclaimed after only three minutes',async()=>{
   const result=await start(undefined,{backend:'modal',status:'starting',credential_expires_at:new Date(Date.now()+3600000),last_seen_at:new Date(Date.now()-180000)});
   assert.equal(result.body.status,'already_running');
   assert.equal(result.wakes.length,0);
+});
+test('WORKER_CALLBACK_ORIGIN overrides custom domain origin on first wake request',async()=>{
+  process.env.WORKER_CALLBACK_ORIGIN='https://id-photo-front.vercel.app';
+  delete process.env.VERCEL_ENV;
+  try {
+    const result=await start('modal',null,{origin:'https://id-photos.jiojio.pp.ua'});
+    assert.equal(result.response.status,200);
+    assert.equal(result.wakes.length,1);
+    assert.equal(result.wakes[0].payload.vercel_origin,'https://id-photo-front.vercel.app');
+    assert.equal(result.wakes[0].payload.bridge_url,'https://id-photo-front.vercel.app/api/worker');
+  } finally {
+    delete process.env.WORKER_CALLBACK_ORIGIN;
+  }
+});
+test('production custom domain falls back to canonical vercel.app origin on Modal 400 origin rejection',async()=>{
+  delete process.env.WORKER_CALLBACK_ORIGIN;
+  process.env.VERCEL_ENV='production';
+  delete process.env.VERCEL_GIT_REPO_SLUG;
+  try {
+    const result=await start('modal',null,{
+      origin:'https://id-photos.jiojio.pp.ua',
+      wakeResponses:[
+        ()=>new Response(JSON.stringify({detail:'Vercel origin is not allowed'}),{status:400}),
+        (payload)=>new Response(JSON.stringify({status:'started',worker_run_id:payload.worker_run_id}),{status:200}),
+      ],
+    });
+    assert.equal(result.response.status,200);
+    assert.equal(result.wakes.length,2);
+    assert.equal(result.wakes[0].payload.vercel_origin,'https://id-photos.jiojio.pp.ua');
+    assert.equal(result.wakes[1].payload.vercel_origin,'https://id-photo-front.vercel.app');
+    assert.equal(result.wakes[1].payload.bridge_url,'https://id-photo-front.vercel.app/api/worker');
+    assert.ok(result.queries.every(q=>!q.query.includes("SET status = 'idle'")));
+  } finally {
+    delete process.env.VERCEL_ENV;
+  }
+});
+test('non-origin Modal 400 error does not retry and resets worker state to idle',async()=>{
+  delete process.env.WORKER_CALLBACK_ORIGIN;
+  process.env.VERCEL_ENV='production';
+  try {
+    const result=await start('modal',null,{
+      origin:'https://id-photos.jiojio.pp.ua',
+      wakeResponses:[
+        ()=>new Response(JSON.stringify({detail:'Invalid worker credential'}),{status:400}),
+      ],
+    });
+    assert.equal(result.response.status,502);
+    assert.equal(result.wakes.length,1);
+    assert.ok(result.queries.some(q=>q.query.includes("SET status = 'idle'")));
+  } finally {
+    delete process.env.VERCEL_ENV;
+  }
 });

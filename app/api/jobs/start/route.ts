@@ -8,6 +8,38 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const WORKER_STALE_SECONDS = 120;
+const DEFAULT_PRODUCTION_CALLBACK_ORIGIN = "https://id-photo-front.vercel.app";
+
+function normalizeHttpsOrigin(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function resolveWorkerCallbackOrigins(requestOrigin: string): string[] {
+  const candidates: string[] = [];
+  const add = (value: string | null) => {
+    if (value && !candidates.includes(value)) candidates.push(value);
+  };
+
+  add(normalizeHttpsOrigin(process.env.WORKER_CALLBACK_ORIGIN));
+  add(normalizeHttpsOrigin(requestOrigin) || requestOrigin.replace(/\/$/, ""));
+
+  if (process.env.VERCEL_ENV === "production") {
+    const slug = (process.env.VERCEL_GIT_REPO_SLUG || "").trim();
+    if (slug && /^[a-z0-9-]+$/i.test(slug)) {
+      add(`https://${slug}.vercel.app`);
+    }
+    add(DEFAULT_PRODUCTION_CALLBACK_ORIGIN);
+  }
+
+  return candidates;
+}
 
 export async function POST(request: NextRequest) {
   let workerRunId: string | null = null;
@@ -84,37 +116,66 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ status: claimed.reason, queued: claimed.count }, { status: 200 });
     }
 
-    const vercelOrigin = request.nextUrl.origin;
-    const bridgeUrl = `${vercelOrigin}/api/worker`;
+    const callbackOrigins = resolveWorkerCallbackOrigins(request.nextUrl.origin);
     backend.url.pathname = backend.url.pathname.replace(/\/$/, "") + "/process-queue";
-    const wakeResponse = await fetch(backend.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...backend.headers,
-      },
-      body: JSON.stringify({
-        worker_run_id: workerRunId,
-        bridge_url: bridgeUrl,
-        vercel_origin: vercelOrigin,
-        worker_credential: credential,
-        worker_credential_expires_at: expiresAt.toISOString(),
-      }),
-      cache: "no-store",
-      redirect: "manual",
-      signal: AbortSignal.timeout(20_000),
-    });
 
-    const acknowledgement = await wakeResponse.json().catch(() => null);
-    if (!wakeResponse.ok || !["started", "already_running"].includes(acknowledgement?.status) || acknowledgement?.worker_run_id !== workerRunId) {
-      const errorMessage = `处理服务未接受本次任务 (HTTP ${wakeResponse.status})`;
-      console.error("[WorkerStart]", errorMessage);
+    let wakeResponse: Response | null = null;
+    let acknowledgement: any = null;
+    let selectedOrigin = callbackOrigins[0];
+
+    for (let i = 0; i < callbackOrigins.length; i++) {
+      const vercelOrigin = callbackOrigins[i];
+      selectedOrigin = vercelOrigin;
+      const bridgeUrl = `${vercelOrigin}/api/worker`;
+      wakeResponse = await fetch(backend.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...backend.headers,
+        },
+        body: JSON.stringify({
+          worker_run_id: workerRunId,
+          bridge_url: bridgeUrl,
+          vercel_origin: vercelOrigin,
+          worker_credential: credential,
+          worker_credential_expires_at: expiresAt.toISOString(),
+        }),
+        cache: "no-store",
+        redirect: "manual",
+        signal: AbortSignal.timeout(20_000),
+      });
+
+      acknowledgement = await wakeResponse.json().catch(() => null);
+      const accepted =
+        wakeResponse.ok &&
+        ["started", "already_running"].includes(acknowledgement?.status) &&
+        acknowledgement?.worker_run_id === workerRunId;
+      if (accepted) break;
+
+      const detail = String(acknowledgement?.detail || acknowledgement?.error || "");
+      const isOriginRejected = wakeResponse.status === 400 && detail.toLowerCase().includes("origin");
+      if (!isOriginRejected || i === callbackOrigins.length - 1) {
+        break;
+      }
+      console.warn("[WorkerStart] custom domain origin rejected by Modal allowlist, retrying with canonical origin", {
+        rejectedOrigin: vercelOrigin,
+        nextOrigin: callbackOrigins[i + 1],
+      });
+    }
+
+    if (!wakeResponse || !wakeResponse.ok || !["started", "already_running"].includes(acknowledgement?.status) || acknowledgement?.worker_run_id !== workerRunId) {
+      const status = wakeResponse?.status ?? 502;
+      const detail = typeof acknowledgement?.detail === "string"
+        ? acknowledgement.detail.replace(/https?:\/\/\S+/g, "<URL>").slice(0, 160)
+        : "";
+      const errorMessage = `处理服务未接受本次任务 (HTTP ${status}${detail ? `: ${detail}` : ""})`;
+      console.error("[WorkerStart]", { errorMessage, origin: selectedOrigin });
       await sql.begin(async (tx) => {
         await tx`SELECT id FROM photo_worker_state WHERE id = 1 FOR UPDATE`;
         await tx`UPDATE photo_worker_runs SET status = 'failed', finished_at = NOW(), error = ${errorMessage} WHERE id = ${workerRunId}`;
         await tx`UPDATE photo_worker_state SET status = 'idle', active_run_id = NULL, updated_at = NOW() WHERE id = 1 AND active_run_id = ${workerRunId}`;
       });
-      return NextResponse.json({ error: `启动处理服务失败 (${wakeResponse.status})` }, { status: 502 });
+      return NextResponse.json({ error: `启动处理服务失败 (${status})` }, { status: 502 });
     }
 
     return NextResponse.json({
