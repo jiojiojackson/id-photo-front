@@ -1,12 +1,32 @@
 import "./globals.css";
-import type { Viewport } from "next";
+import type { Metadata, Viewport } from "next";
 
-export const metadata = {
-  title: "证件照工坊 · Portrait Studio",
-  description: "AI 在线证件照制作",
+export const metadata: Metadata = {
+  title: {
+    default: "证件照工坊",
+    template: "%s · 证件照工坊",
+  },
+  description: "AI 高清证件照制作与便利店贴边打印排版",
+  applicationName: "证件照工坊",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "证件照工坊",
+  },
+  formatDetection: {
+    telephone: false,
+    email: false,
+    address: false,
+  },
 };
 
-export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover", themeColor: "#f5f5f7" };
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+  viewportFit: "cover",
+  themeColor: "#fafafc",
+};
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (

@@ -8,7 +8,6 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const WORKER_STALE_SECONDS = 120;
-const DEFAULT_PRODUCTION_CALLBACK_ORIGIN = "https://id-photo-front.vercel.app";
 
 function normalizeHttpsOrigin(raw: string | undefined | null): string | null {
   if (!raw) return null;
@@ -35,7 +34,6 @@ function resolveWorkerCallbackOrigins(requestOrigin: string): string[] {
     if (slug && /^[a-z0-9-]+$/i.test(slug)) {
       add(`https://${slug}.vercel.app`);
     }
-    add(DEFAULT_PRODUCTION_CALLBACK_ORIGIN);
   }
 
   return candidates;

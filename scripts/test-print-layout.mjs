@@ -18,6 +18,11 @@ const printLayout = await import(
   `data:text/javascript;base64,${Buffer.from(compile(printLayoutSource)).toString("base64")}`
 );
 
+const photoBackgroundSource = fs.readFileSync(new URL("../lib/photo-background.ts", import.meta.url), "utf8");
+const photoBackground = await import(
+  `data:text/javascript;base64,${Buffer.from(compile(photoBackgroundSource)).toString("base64")}`
+);
+
 after(() => {
   delete globalThis.__submitDeps;
   delete globalThis.__nextDeps;
@@ -260,4 +265,56 @@ test("submit stores mm unit and worker/next dispatches exact-ratio px for Modal"
   assert.equal(nextBody.job.width, 600);
   assert.equal(nextBody.job.height, 840);
   assert.equal(nextBody.job.unit, "px");
+});
+
+test("applyBackgroundColor replaces opaque border background, preserves foreground, and caches mask safely", () => {
+  const width = 5;
+  const height = 5;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const isCenter = x >= 1 && x <= 3 && y >= 1 && y <= 3;
+      if (isCenter) {
+        data[i] = 30;
+        data[i + 1] = 40;
+        data[i + 2] = 50;
+        data[i + 3] = 255;
+      } else {
+        data[i] = 255;
+        data[i + 1] = 255;
+        data[i + 2] = 255;
+        data[i + 3] = 255;
+      }
+    }
+  }
+  const original = { data, width, height };
+
+  const blue = photoBackground.applyBackgroundColor(original, "#438edb");
+  // Border pixel (0,0) replaced with #438edb (67, 142, 219)
+  assert.deepEqual([...blue.data.slice(0, 4)], [67, 142, 219, 255]);
+  // Center foreground pixel (2,2) untouched
+  const centerIdx = (2 * width + 2) * 4;
+  assert.deepEqual([...blue.data.slice(centerIdx, centerIdx + 4)], [30, 40, 50, 255]);
+  // Original data never mutated
+  assert.deepEqual([...original.data.slice(0, 4)], [255, 255, 255, 255]);
+
+  // Second call on same ImageData hits WeakMap mask cache and produces exact new RGB
+  const red = photoBackground.applyBackgroundColor(original, "#dc2626");
+  assert.deepEqual([...red.data.slice(0, 4)], [220, 38, 38, 255]);
+  assert.deepEqual([...red.data.slice(centerIdx, centerIdx + 4)], [30, 40, 50, 255]);
+});
+
+test("applyBackgroundColor alpha-blends transparent backgrounds accurately", () => {
+  const original = {
+    width: 2,
+    height: 1,
+    data: new Uint8ClampedArray([
+      0, 0, 0, 0,       // fully transparent -> pure target color
+      100, 100, 100, 255, // fully opaque foreground -> unchanged
+    ]),
+  };
+  const out = photoBackground.applyBackgroundColor(original, "#2563eb");
+  assert.deepEqual([...out.data.slice(0, 4)], [37, 99, 235, 255]);
+  assert.deepEqual([...out.data.slice(4, 8)], [100, 100, 100, 255]);
 });

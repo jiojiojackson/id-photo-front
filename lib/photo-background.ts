@@ -9,6 +9,25 @@ export const PHOTO_COLORS: ReadonlyArray<readonly [string, string]> = [
   ["淡粉", "#f5c6cb"],
 ];
 
+const TOLERANCE = 48;
+const TOLERANCE_SQ = TOLERANCE * TOLERANCE;
+
+type RgbColor = { r: number; g: number; b: number };
+type PreparedBackground = {
+  hasTransparentBackground: boolean;
+  background: RgbColor;
+  mask: Uint8Array | null;
+};
+
+const preparedCache = new WeakMap<ImageData, PreparedBackground>();
+
+function createImageData(data: Uint8ClampedArray<ArrayBuffer>, width: number, height: number): ImageData {
+  if (typeof ImageData !== "undefined") {
+    return new ImageData(data, width, height);
+  }
+  return { data, width, height, colorSpace: "srgb" } as ImageData;
+}
+
 export function normalizeHexColor(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const cleaned = raw.trim().replace(/^#/, "");
@@ -16,7 +35,7 @@ export function normalizeHexColor(raw: string | null | undefined): string | null
   return `#${cleaned.toLowerCase()}`;
 }
 
-export function hexToRgb(hex: string) {
+export function hexToRgb(hex: string): RgbColor {
   const value = hex.replace("#", "");
   return {
     r: parseInt(value.slice(0, 2), 16),
@@ -25,15 +44,15 @@ export function hexToRgb(hex: string) {
   };
 }
 
-function colorDistance(data: Uint8ClampedArray, offset: number, color: { r: number; g: number; b: number }) {
+function colorDistanceSq(data: Uint8ClampedArray, offset: number, color: RgbColor): number {
   const dr = data[offset] - color.r;
   const dg = data[offset + 1] - color.g;
   const db = data[offset + 2] - color.b;
-  return Math.sqrt(dr * dr + dg * dg + db * db);
+  return dr * dr + dg * dg + db * db;
 }
 
-function estimateBackground(data: Uint8ClampedArray, width: number, height: number) {
-  const samples: Array<{ r: number; g: number; b: number }> = [];
+function estimateBackground(data: Uint8ClampedArray, width: number, height: number): RgbColor {
+  const samples: RgbColor[] = [];
   const stepX = Math.max(1, Math.floor(width / 40));
   const stepY = Math.max(1, Math.floor(height / 40));
   const add = (x: number, y: number) => {
@@ -60,15 +79,15 @@ function buildBackgroundMask(
   data: Uint8ClampedArray,
   width: number,
   height: number,
-  background: { r: number; g: number; b: number },
-) {
-  const mask = new Uint8Array(width * height);
-  const queue = new Int32Array(width * height);
+  background: RgbColor,
+): Uint8Array {
+  const total = width * height;
+  const mask = new Uint8Array(total);
+  const queue = new Int32Array(total);
   let head = 0;
   let tail = 0;
-  const tolerance = 48;
   const enqueue = (index: number) => {
-    if (mask[index] || colorDistance(data, index * 4, background) > tolerance) return;
+    if (mask[index] || colorDistanceSq(data, index * 4, background) > TOLERANCE_SQ) return;
     mask[index] = 1;
     queue[tail++] = index;
   };
@@ -86,36 +105,73 @@ function buildBackgroundMask(
     if (x > 0) enqueue(index - 1);
     if (x + 1 < width) enqueue(index + 1);
     if (index >= width) enqueue(index - width);
-    if (index + width < mask.length) enqueue(index + width);
+    if (index + width < total) enqueue(index + width);
   }
   return mask;
 }
 
-export function applyBackgroundColor(original: ImageData, nextColor: string): ImageData {
-  const pixels = new ImageData(new Uint8ClampedArray(original.data), original.width, original.height);
-  const data = pixels.data;
-  const target = hexToRgb(nextColor);
+function getPreparedBackground(original: ImageData): PreparedBackground {
+  const cached = preparedCache.get(original);
+  if (cached) return cached;
+
+  const data = original.data;
+  const pixelCount = original.width * original.height;
+  const transparentThreshold = pixelCount * 0.01;
   let transparentPixels = 0;
   for (let i = 3; i < data.length; i += 4) {
-    if (data[i] < 250) transparentPixels++;
+    if (data[i] < 250) {
+      transparentPixels++;
+      if (transparentPixels > transparentThreshold) break;
+    }
   }
-  const hasTransparentBackground = transparentPixels > original.width * original.height * 0.01;
-  const background = estimateBackground(data, original.width, original.height);
-  const mask = hasTransparentBackground ? null : buildBackgroundMask(data, original.width, original.height, background);
+  const hasTransparentBackground = transparentPixels > transparentThreshold;
+  const background = hasTransparentBackground
+    ? { r: 255, g: 255, b: 255 }
+    : estimateBackground(data, original.width, original.height);
+  const mask = hasTransparentBackground
+    ? null
+    : buildBackgroundMask(data, original.width, original.height, background);
 
-  for (let i = 0; i < data.length; i += 4) {
-    if (hasTransparentBackground) {
+  const prepared: PreparedBackground = { hasTransparentBackground, background, mask };
+  preparedCache.set(original, prepared);
+  return prepared;
+}
+
+export function applyBackgroundColor(original: ImageData, nextColor: string): ImageData {
+  const copy = new Uint8ClampedArray(original.data);
+  const pixels = createImageData(copy, original.width, original.height);
+  const data = pixels.data;
+  const target = hexToRgb(nextColor);
+  const { hasTransparentBackground, background, mask } = getPreparedBackground(original);
+
+  if (hasTransparentBackground) {
+    for (let i = 0; i < data.length; i += 4) {
       const alpha = data[i + 3] / 255;
-      data[i] = Math.round(data[i] * alpha + target.r * (1 - alpha));
-      data[i + 1] = Math.round(data[i + 1] * alpha + target.g * (1 - alpha));
-      data[i + 2] = Math.round(data[i + 2] * alpha + target.b * (1 - alpha));
+      const invAlpha = 1 - alpha;
+      data[i] = Math.round(data[i] * alpha + target.r * invAlpha);
+      data[i + 1] = Math.round(data[i + 1] * alpha + target.g * invAlpha);
+      data[i + 2] = Math.round(data[i + 2] * alpha + target.b * invAlpha);
       data[i + 3] = 255;
-    } else if (mask?.[i / 4]) {
-      const distance = colorDistance(data, i, background);
-      const originalWeight = Math.pow(Math.min(distance / 48, 1), 2);
-      data[i] = Math.round(target.r * (1 - originalWeight) + data[i] * originalWeight);
-      data[i + 1] = Math.round(target.g * (1 - originalWeight) + data[i + 1] * originalWeight);
-      data[i + 2] = Math.round(target.b * (1 - originalWeight) + data[i + 2] * originalWeight);
+    }
+    return pixels;
+  }
+
+  if (mask) {
+    const bgR = background.r;
+    const bgG = background.g;
+    const bgB = background.b;
+    const invTolSq = 1 / TOLERANCE_SQ;
+    for (let px = 0, i = 0; px < mask.length; px++, i += 4) {
+      if (!mask[px]) continue;
+      const dr = data[i] - bgR;
+      const dg = data[i + 1] - bgG;
+      const db = data[i + 2] - bgB;
+      const distSq = dr * dr + dg * dg + db * db;
+      const originalWeight = distSq >= TOLERANCE_SQ ? 1 : distSq * invTolSq;
+      const targetWeight = 1 - originalWeight;
+      data[i] = Math.round(target.r * targetWeight + data[i] * originalWeight);
+      data[i + 1] = Math.round(target.g * targetWeight + data[i + 1] * originalWeight);
+      data[i + 2] = Math.round(target.b * targetWeight + data[i + 2] * originalWeight);
     }
   }
 

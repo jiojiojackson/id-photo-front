@@ -1,6 +1,48 @@
+# Dependencies
 node_modules/
+.pnp
+.pnp.*
+
+# Next.js / Build / TypeScript caches
 .next/
 out/
 build/
-.env*.local
+dist/
+*.tsbuildinfo
+
+# Vercel
+.vercel/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OS metadata
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+Desktop.ini
+*~
+
+# Editors, AI scratch & temp files
+.idea/
+.vscode/
+*.swp
+*.swo
+.claude/
+.cursor/
+DEV_STATE.md
+tmp/
+temp/
+
+# Logs & test coverage
+coverage/
 *.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*

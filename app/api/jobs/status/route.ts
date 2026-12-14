@@ -75,10 +75,15 @@ export async function GET(request: Request) {
     const pageSize = integer(params.get("pageSize"), 8, 50);
     const requestedPage = integer(params.get("page"), 1, 1000000);
     const filter = ["queued", "processing", "completed", "failed"].includes(params.get("status") || "") ? params.get("status")! : "";
-    await reconcileStaleWorker();
+    const lite = params.get("lite") === "1";
 
-    const [counts, state, backend] = await Promise.all([
-      sql`
+    if (!lite) {
+      await reconcileStaleWorker();
+    }
+
+    const [counts, state, backend] = lite
+      ? await Promise.all([
+          sql`
         SELECT
           COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,
           COUNT(*) FILTER (WHERE status = 'processing')::int AS processing,
@@ -87,12 +92,25 @@ export async function GET(request: Request) {
           COUNT(*)::int AS total
         FROM photo_jobs
       `,
-      sql`SELECT state.status, state.started_at, run.backend
+          Promise.resolve([{ status: "idle" }]),
+          Promise.resolve(null),
+        ])
+      : await Promise.all([
+          sql`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,
+          COUNT(*) FILTER (WHERE status = 'processing')::int AS processing,
+          COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+          COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
+          COUNT(*)::int AS total
+        FROM photo_jobs
+      `,
+          sql`SELECT state.status, state.started_at, run.backend
           FROM photo_worker_state state
           LEFT JOIN photo_worker_runs run ON run.id = state.active_run_id
           WHERE state.id = 1`,
-      getBackendHealth(),
-    ]);
+          getBackendHealth(),
+        ]);
 
     const total = Number(counts[0][filter || "total"] || 0);
     const totalPages = Math.max(1, Math.ceil(total / pageSize));

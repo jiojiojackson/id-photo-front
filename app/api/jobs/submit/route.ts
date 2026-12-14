@@ -54,10 +54,13 @@ export async function POST(request: NextRequest) {
 
     // The worker claims durable Neon jobs first. A secondary Queue notification
     // failure must not make the user resubmit an already stored image and batch.
-    for (const jobId of jobs) {
-      try { await enqueueJob(jobId); }
-      catch { console.warn("[JobSubmit] queue notification failed", { jobId }); }
-    }
+    await Promise.all(
+      jobs.map((jobId) =>
+        enqueueJob(jobId).catch(() => {
+          console.warn("[JobSubmit] queue notification failed", { jobId });
+        }),
+      ),
+    );
 
     const count = await sql`SELECT COUNT(*)::int AS count FROM photo_jobs WHERE status = 'queued'`;
     return NextResponse.json({ requestId, jobIds: jobs, queued: count[0].count });

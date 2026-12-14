@@ -91,14 +91,14 @@ test('Modal cold start is not reclaimed after only three minutes',async()=>{
   assert.equal(result.wakes.length,0);
 });
 test('WORKER_CALLBACK_ORIGIN overrides custom domain origin on first wake request',async()=>{
-  process.env.WORKER_CALLBACK_ORIGIN='https://id-photo-front.vercel.app';
+  process.env.WORKER_CALLBACK_ORIGIN='https://photo-studio.vercel.app';
   delete process.env.VERCEL_ENV;
   try {
-    const result=await start('modal',null,{origin:'https://id-photos.jiojio.pp.ua'});
+    const result=await start('modal',null,{origin:'https://photos.example.com'});
     assert.equal(result.response.status,200);
     assert.equal(result.wakes.length,1);
-    assert.equal(result.wakes[0].payload.vercel_origin,'https://id-photo-front.vercel.app');
-    assert.equal(result.wakes[0].payload.bridge_url,'https://id-photo-front.vercel.app/api/worker');
+    assert.equal(result.wakes[0].payload.vercel_origin,'https://photo-studio.vercel.app');
+    assert.equal(result.wakes[0].payload.bridge_url,'https://photo-studio.vercel.app/api/worker');
   } finally {
     delete process.env.WORKER_CALLBACK_ORIGIN;
   }
@@ -106,10 +106,10 @@ test('WORKER_CALLBACK_ORIGIN overrides custom domain origin on first wake reques
 test('production custom domain falls back to canonical vercel.app origin on Modal 400 origin rejection',async()=>{
   delete process.env.WORKER_CALLBACK_ORIGIN;
   process.env.VERCEL_ENV='production';
-  delete process.env.VERCEL_GIT_REPO_SLUG;
+  process.env.VERCEL_GIT_REPO_SLUG='photo-studio';
   try {
     const result=await start('modal',null,{
-      origin:'https://id-photos.jiojio.pp.ua',
+      origin:'https://photos.example.com',
       wakeResponses:[
         ()=>new Response(JSON.stringify({detail:'Vercel origin is not allowed'}),{status:400}),
         (payload)=>new Response(JSON.stringify({status:'started',worker_run_id:payload.worker_run_id}),{status:200}),
@@ -117,20 +117,22 @@ test('production custom domain falls back to canonical vercel.app origin on Moda
     });
     assert.equal(result.response.status,200);
     assert.equal(result.wakes.length,2);
-    assert.equal(result.wakes[0].payload.vercel_origin,'https://id-photos.jiojio.pp.ua');
-    assert.equal(result.wakes[1].payload.vercel_origin,'https://id-photo-front.vercel.app');
-    assert.equal(result.wakes[1].payload.bridge_url,'https://id-photo-front.vercel.app/api/worker');
+    assert.equal(result.wakes[0].payload.vercel_origin,'https://photos.example.com');
+    assert.equal(result.wakes[1].payload.vercel_origin,'https://photo-studio.vercel.app');
+    assert.equal(result.wakes[1].payload.bridge_url,'https://photo-studio.vercel.app/api/worker');
     assert.ok(result.queries.every(q=>!q.query.includes("SET status = 'idle'")));
   } finally {
     delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_GIT_REPO_SLUG;
   }
 });
 test('non-origin Modal 400 error does not retry and resets worker state to idle',async()=>{
   delete process.env.WORKER_CALLBACK_ORIGIN;
   process.env.VERCEL_ENV='production';
+  process.env.VERCEL_GIT_REPO_SLUG='photo-studio';
   try {
     const result=await start('modal',null,{
-      origin:'https://id-photos.jiojio.pp.ua',
+      origin:'https://photos.example.com',
       wakeResponses:[
         ()=>new Response(JSON.stringify({detail:'Invalid worker credential'}),{status:400}),
       ],
@@ -140,5 +142,6 @@ test('non-origin Modal 400 error does not retry and resets worker state to idle'
     assert.ok(result.queries.some(q=>q.query.includes("SET status = 'idle'")));
   } finally {
     delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_GIT_REPO_SLUG;
   }
 });

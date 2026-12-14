@@ -1,21 +1,27 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
 import Icon from "@/components/Icon";
+import ImagePreviewModal from "@/components/ImagePreviewModal";
 import Pagination, { emptyPagination, type PaginationData } from "@/components/Pagination";
 import { formatJobUnit, jobToMm } from "@/lib/dimensions";
+import { canSharePngFiles, downloadPngBlob, sharePngBlob } from "@/lib/ios-save";
 import { PHOTO_COLORS, applyBackgroundColor, normalizeHexColor } from "@/lib/photo-background";
+import { getCachedPhoto, setCachedPhoto } from "@/lib/photo-cache";
 import {
   DEFAULT_SHEET_HEIGHT_MM,
   DEFAULT_SHEET_WIDTH_MM,
   PRINT_SHEET_PRESETS,
+  type PrintLayoutResult,
   type PrintOrientationMode,
   calculatePrintLayout,
   embedPngDpi,
   parseSheetMm,
 } from "@/lib/print-layout";
+
+const MAX_PREVIEW_SIDE_PX = 1400;
 
 type Job = {
   id: string;
@@ -56,6 +62,148 @@ function drawCover(
   ctx.drawImage(source, sx, sy, cropW, cropH, dx, dy, dw, dh);
 }
 
+function renderPrintSheet(
+  canvas: HTMLCanvasElement,
+  photoSource: HTMLCanvasElement | null,
+  layout: PrintLayoutResult,
+  showCutLines: boolean,
+  maxSidePx?: number,
+) {
+  const maxFullSide = Math.max(layout.canvasWidthPx, layout.canvasHeightPx);
+  const scale = maxSidePx && maxFullSide > maxSidePx ? maxSidePx / maxFullSide : 1;
+  canvas.width = Math.max(1, Math.round(layout.canvasWidthPx * scale));
+  canvas.height = Math.max(1, Math.round(layout.canvasHeightPx * scale));
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (!photoSource || layout.totalCount === 0) return;
+
+  const mmToPx = (layout.dpi * scale) / 25.4;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = scale < 1 ? "medium" : "high";
+
+  for (const placement of layout.placements) {
+    const slotW = Math.max(1, Math.round(placement.widthMm * mmToPx));
+    const slotH = Math.max(1, Math.round(placement.heightMm * mmToPx));
+    const x = placement.touchesLeft
+      ? 0
+      : placement.touchesRight
+        ? Math.max(0, canvas.width - slotW)
+        : Math.round(placement.xMm * mmToPx);
+    const y = placement.touchesTop
+      ? 0
+      : placement.touchesBottom
+        ? Math.max(0, canvas.height - slotH)
+        : Math.round(placement.yMm * mmToPx);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, slotW, slotH);
+    ctx.clip();
+    if (placement.rotated) {
+      ctx.translate(x + slotW / 2, y + slotH / 2);
+      ctx.rotate(-Math.PI / 2);
+      drawCover(ctx, photoSource, -slotH / 2, -slotW / 2, slotH, slotW);
+    } else {
+      drawCover(ctx, photoSource, x, y, slotW, slotH);
+    }
+    ctx.restore();
+  }
+
+  if (showCutLines) {
+    const lineWidth = Math.max(1.5, Math.round(0.18 * mmToPx));
+    const dashLen = Math.max(6, Math.round(2.2 * mmToPx));
+    const gapLen = Math.max(4, Math.round(1.5 * mmToPx));
+    const tickLen = Math.max(10, Math.round(3.5 * mmToPx));
+
+    const drawVerticalGuide = (xPos: number) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
+      ctx.lineWidth = lineWidth + 2;
+      ctx.moveTo(xPos, 0);
+      ctx.lineTo(xPos, canvas.height);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.setLineDash([dashLen, gapLen]);
+      ctx.strokeStyle = "rgba(55, 65, 81, 0.82)";
+      ctx.lineWidth = lineWidth;
+      ctx.moveTo(xPos, 0);
+      ctx.lineTo(xPos, canvas.height);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(31, 41, 55, 0.92)";
+      ctx.lineWidth = lineWidth + 0.5;
+      ctx.moveTo(xPos, 0);
+      ctx.lineTo(xPos, Math.min(tickLen, canvas.height));
+      ctx.moveTo(xPos, Math.max(0, canvas.height - tickLen));
+      ctx.lineTo(xPos, canvas.height);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const drawHorizontalGuide = (yPos: number) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
+      ctx.lineWidth = lineWidth + 2;
+      ctx.moveTo(0, yPos);
+      ctx.lineTo(canvas.width, yPos);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.setLineDash([dashLen, gapLen]);
+      ctx.strokeStyle = "rgba(55, 65, 81, 0.82)";
+      ctx.lineWidth = lineWidth;
+      ctx.moveTo(0, yPos);
+      ctx.lineTo(canvas.width, yPos);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(31, 41, 55, 0.92)";
+      ctx.lineWidth = lineWidth + 0.5;
+      ctx.moveTo(0, yPos);
+      ctx.lineTo(Math.min(tickLen, canvas.width), yPos);
+      ctx.moveTo(Math.max(0, canvas.width - tickLen), yPos);
+      ctx.lineTo(canvas.width, yPos);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    for (const guide of layout.verticalCuts) {
+      const basePx = Math.round(guide.posMm * mmToPx);
+      const xPos =
+        guide.side === "after"
+          ? Math.min(canvas.width - 1, basePx + lineWidth * 0.5)
+          : guide.side === "before"
+            ? Math.max(1, basePx - lineWidth * 0.5)
+            : basePx + 0.5;
+      drawVerticalGuide(xPos);
+    }
+
+    for (const guide of layout.horizontalCuts) {
+      const basePx = Math.round(guide.posMm * mmToPx);
+      const yPos =
+        guide.side === "after"
+          ? Math.min(canvas.height - 1, basePx + lineWidth * 0.5)
+          : guide.side === "before"
+            ? Math.max(1, basePx - lineWidth * 0.5)
+            : basePx + 0.5;
+      drawHorizontalGuide(yPos);
+    }
+  }
+}
+
 export default function PrintPage() {
   const sheetCanvasRef = useRef<HTMLCanvasElement>(null);
   const preparedPhotoRef = useRef<HTMLCanvasElement | null>(null);
@@ -71,6 +219,7 @@ export default function PrintPage() {
   const [photoVersion, setPhotoVersion] = useState(0);
   const [sourceResolution, setSourceResolution] = useState("");
   const [error, setError] = useState("");
+  const [saveNotice, setSaveNotice] = useState("");
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState<PaginationData>(emptyPagination(6));
   const [refreshKey, setRefreshKey] = useState(0);
@@ -83,7 +232,12 @@ export default function PrintPage() {
   const [mode, setMode] = useState<PrintOrientationMode>("auto");
   const [showCutLines, setShowCutLines] = useState(true);
   const [downloading, setDownloading] = useState(false);
-  const [downloadUrl, setDownloadUrl] = useState("");
+  const [shareSupported, setShareSupported] = useState(false);
+  const [modalPreviewUrl, setModalPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    setShareSupported(canSharePngFiles());
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -101,7 +255,7 @@ export default function PrintPage() {
       setError("");
       try {
         const response = await fetch(
-          `/api/jobs/status?status=completed&pageSize=6&page=${page}${initialId ? "&jobId=" + encodeURIComponent(initialId) : ""}`,
+          `/api/jobs/status?status=completed&lite=1&pageSize=6&page=${page}${initialId ? "&jobId=" + encodeURIComponent(initialId) : ""}`,
           { cache: "no-store", signal: controller.signal },
         );
         const data = await response.json().catch(() => null);
@@ -132,7 +286,12 @@ export default function PrintPage() {
     };
   }, [page, refreshKey]);
 
-  useEffect(() => () => { if (downloadUrl) URL.revokeObjectURL(downloadUrl); }, [downloadUrl]);
+  useEffect(
+    () => () => {
+      if (modalPreviewUrl) URL.revokeObjectURL(modalPreviewUrl);
+    },
+    [modalPreviewUrl],
+  );
 
   useEffect(() => {
     if (!selected) return;
@@ -140,9 +299,8 @@ export default function PrintPage() {
     const carriedBg = initialBgRef.current;
     initialBgRef.current = null;
 
-    setPhotoLoading(true);
     setSourceResolution("");
-    setDownloadUrl("");
+    setSaveNotice("");
     originalPixelsRef.current = null;
     preparedPhotoRef.current = null;
 
@@ -154,7 +312,30 @@ export default function PrintPage() {
       setColorEdited(false);
     }
 
+    const hydrateFromImageData = (original: ImageData) => {
+      const offscreen = document.createElement("canvas");
+      offscreen.width = original.width;
+      offscreen.height = original.height;
+      const ctx = offscreen.getContext("2d");
+      if (ctx) {
+        ctx.putImageData(carriedBg ? applyBackgroundColor(original, carriedBg) : original, 0, 0);
+        preparedPhotoRef.current = offscreen;
+      }
+      originalPixelsRef.current = original;
+      setSourceResolution(`${original.width} × ${original.height}`);
+      setPhotoVersion((v) => v + 1);
+      setPhotoLoading(false);
+    };
+
+    const cached = getCachedPhoto(selected.id);
+    if (cached) {
+      hydrateFromImageData(cached);
+      return;
+    }
+
+    setPhotoLoading(true);
     const image = new Image();
+    image.decoding = "async";
     image.onload = () => {
       if (loadVersion !== loadVersionRef.current) return;
       const offscreen = document.createElement("canvas");
@@ -164,6 +345,7 @@ export default function PrintPage() {
       if (ctx) {
         ctx.drawImage(image, 0, 0);
         const original = ctx.getImageData(0, 0, offscreen.width, offscreen.height);
+        setCachedPhoto(selected.id, original);
         originalPixelsRef.current = original;
         if (carriedBg) {
           ctx.putImageData(applyBackgroundColor(original, carriedBg), 0, 0);
@@ -211,144 +393,13 @@ export default function PrintPage() {
 
   useEffect(() => {
     const canvas = sheetCanvasRef.current;
-    const photoSource = preparedPhotoRef.current;
     if (!canvas || !layout) return;
-
-    canvas.width = layout.canvasWidthPx;
-    canvas.height = layout.canvasHeightPx;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    if (!photoSource || layout.totalCount === 0) return;
-
-    const mmToPx = layout.dpi / 25.4;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-
-    for (const placement of layout.placements) {
-      const slotW = Math.max(1, Math.round(placement.widthMm * mmToPx));
-      const slotH = Math.max(1, Math.round(placement.heightMm * mmToPx));
-      const x = placement.touchesLeft
-        ? 0
-        : placement.touchesRight
-          ? Math.max(0, canvas.width - slotW)
-          : Math.round(placement.xMm * mmToPx);
-      const y = placement.touchesTop
-        ? 0
-        : placement.touchesBottom
-          ? Math.max(0, canvas.height - slotH)
-          : Math.round(placement.yMm * mmToPx);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x, y, slotW, slotH);
-      ctx.clip();
-      if (placement.rotated) {
-        ctx.translate(x + slotW / 2, y + slotH / 2);
-        ctx.rotate(-Math.PI / 2);
-        drawCover(ctx, photoSource, -slotH / 2, -slotW / 2, slotH, slotW);
-      } else {
-        drawCover(ctx, photoSource, x, y, slotW, slotH);
-      }
-      ctx.restore();
-    }
-
-    if (showCutLines) {
-      const lineWidth = Math.max(1.5, Math.round(0.18 * mmToPx));
-      const dashLen = Math.max(6, Math.round(2.2 * mmToPx));
-      const gapLen = Math.max(4, Math.round(1.5 * mmToPx));
-      const tickLen = Math.max(10, Math.round(3.5 * mmToPx));
-
-      const drawVerticalGuide = (xPos: number) => {
-        ctx.save();
-        ctx.beginPath();
-        ctx.setLineDash([]);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
-        ctx.lineWidth = lineWidth + 2;
-        ctx.moveTo(xPos, 0);
-        ctx.lineTo(xPos, canvas.height);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.setLineDash([dashLen, gapLen]);
-        ctx.strokeStyle = "rgba(55, 65, 81, 0.82)";
-        ctx.lineWidth = lineWidth;
-        ctx.moveTo(xPos, 0);
-        ctx.lineTo(xPos, canvas.height);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.setLineDash([]);
-        ctx.strokeStyle = "rgba(31, 41, 55, 0.92)";
-        ctx.lineWidth = lineWidth + 0.5;
-        ctx.moveTo(xPos, 0);
-        ctx.lineTo(xPos, Math.min(tickLen, canvas.height));
-        ctx.moveTo(xPos, Math.max(0, canvas.height - tickLen));
-        ctx.lineTo(xPos, canvas.height);
-        ctx.stroke();
-        ctx.restore();
-      };
-
-      const drawHorizontalGuide = (yPos: number) => {
-        ctx.save();
-        ctx.beginPath();
-        ctx.setLineDash([]);
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
-        ctx.lineWidth = lineWidth + 2;
-        ctx.moveTo(0, yPos);
-        ctx.lineTo(canvas.width, yPos);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.setLineDash([dashLen, gapLen]);
-        ctx.strokeStyle = "rgba(55, 65, 81, 0.82)";
-        ctx.lineWidth = lineWidth;
-        ctx.moveTo(0, yPos);
-        ctx.lineTo(canvas.width, yPos);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.setLineDash([]);
-        ctx.strokeStyle = "rgba(31, 41, 55, 0.92)";
-        ctx.lineWidth = lineWidth + 0.5;
-        ctx.moveTo(0, yPos);
-        ctx.lineTo(Math.min(tickLen, canvas.width), yPos);
-        ctx.moveTo(Math.max(0, canvas.width - tickLen), yPos);
-        ctx.lineTo(canvas.width, yPos);
-        ctx.stroke();
-        ctx.restore();
-      };
-
-      for (const guide of layout.verticalCuts) {
-        const basePx = Math.round(guide.posMm * mmToPx);
-        const xPos =
-          guide.side === "after"
-            ? Math.min(canvas.width - 1, basePx + lineWidth * 0.5)
-            : guide.side === "before"
-              ? Math.max(1, basePx - lineWidth * 0.5)
-              : basePx + 0.5;
-        drawVerticalGuide(xPos);
-      }
-
-      for (const guide of layout.horizontalCuts) {
-        const basePx = Math.round(guide.posMm * mmToPx);
-        const yPos =
-          guide.side === "after"
-            ? Math.min(canvas.height - 1, basePx + lineWidth * 0.5)
-            : guide.side === "before"
-              ? Math.max(1, basePx - lineWidth * 0.5)
-              : basePx + 0.5;
-        drawHorizontalGuide(yPos);
-      }
-    }
+    renderPrintSheet(canvas, preparedPhotoRef.current, layout, showCutLines, MAX_PREVIEW_SIDE_PX);
   }, [layout, showCutLines, photoVersion]);
 
   function selectPhoto(job: Job) {
     if (job.id === selected?.id) return;
-    setPhotoLoading(true);
+    if (!getCachedPhoto(job.id)) setPhotoLoading(true);
     setSelected(job);
   }
 
@@ -356,7 +407,7 @@ export default function PrintPage() {
     if (!originalPixelsRef.current || !preparedPhotoRef.current) return;
     setColor(nextColor);
     setColorEdited(true);
-    setDownloadUrl("");
+    setSaveNotice("");
     const ctx = preparedPhotoRef.current.getContext("2d");
     if (!ctx) return;
     const updated = applyBackgroundColor(originalPixelsRef.current, nextColor);
@@ -369,25 +420,92 @@ export default function PrintPage() {
     setSheetHeightDraft(sheetWidthDraft);
   }
 
-  async function downloadPrintSheet() {
-    const canvas = sheetCanvasRef.current;
-    if (!canvas || !layout || !selected || !photoMm || layout.totalCount === 0 || downloading) return;
-    setDownloading(true);
+  function getPrintFilename() {
+    if (!layout || !photoMm) return "id-photo-print.png";
+    return `id-photo-print-${layout.sheetWidthMm}x${layout.sheetHeightMm}mm-${photoMm.widthMm}x${photoMm.heightMm}mm-${layout.totalCount}p.png`;
+  }
+
+  async function buildFullPrintBlob(): Promise<Blob> {
+    if (!layout || !preparedPhotoRef.current || layout.totalCount === 0) {
+      throw new Error("无法导出打印版图片");
+    }
+    const offscreen = document.createElement("canvas");
     try {
-      const rawBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      renderPrintSheet(offscreen, preparedPhotoRef.current, layout, showCutLines);
+      const rawBlob = await new Promise<Blob | null>((resolve) => offscreen.toBlob(resolve, "image/png"));
       if (!rawBlob) throw new Error("无法导出打印版图片");
       const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
       const withDpi = embedPngDpi(rawBytes, layout.dpi);
-      const outputBuffer = withDpi.buffer.slice(withDpi.byteOffset, withDpi.byteOffset + withDpi.byteLength) as ArrayBuffer;
-      const finalBlob = new Blob([outputBuffer], { type: "image/png" });
+      const outputBuffer = withDpi.buffer.slice(
+        withDpi.byteOffset,
+        withDpi.byteOffset + withDpi.byteLength,
+      ) as ArrayBuffer;
+      return new Blob([outputBuffer], { type: "image/png" });
+    } finally {
+      offscreen.width = 0;
+      offscreen.height = 0;
+    }
+  }
 
-      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-      const url = URL.createObjectURL(finalBlob);
-      setDownloadUrl(url);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `id-photo-print-${layout.sheetWidthMm}x${layout.sheetHeightMm}mm-${photoMm.widthMm}x${photoMm.heightMm}mm-${layout.totalCount}p.png`;
-      anchor.click();
+  async function openZoomModal() {
+    if (!canDownload) return;
+    setDownloading(true);
+    try {
+      const blob = await buildFullPrintBlob();
+      const url = URL.createObjectURL(blob);
+      setModalPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "生成大图预览失败");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  const closeZoomModal = useCallback(() => {
+    setModalPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }, []);
+
+  async function handleSaveOrSharePrint() {
+    if (!canDownload) return;
+    setDownloading(true);
+    setSaveNotice("");
+    try {
+      const finalBlob = await buildFullPrintBlob();
+      const filename = getPrintFilename();
+      if (shareSupported) {
+        const result = await sharePngBlob(finalBlob, filename);
+        if (result === "shared") {
+          setSaveNotice("已调起系统分享 / 存储面板，已包含物理毫米 DPI 元数据。");
+          return;
+        }
+        if (result === "cancelled") return;
+        const url = URL.createObjectURL(finalBlob);
+        setModalPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+        return;
+      }
+      downloadPngBlob(finalBlob, filename);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "导出打印版照片失败");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function handleDirectDownloadPrint() {
+    if (!canDownload) return;
+    setDownloading(true);
+    try {
+      const finalBlob = await buildFullPrintBlob();
+      downloadPngBlob(finalBlob, getPrintFilename());
     } catch (err) {
       setError(err instanceof Error ? err.message : "导出打印版照片失败");
     } finally {
@@ -466,25 +584,30 @@ export default function PrintPage() {
                 <Icon name="refresh" size={17} />
               </button>
             </div>
-            <label className="mobile-photo-select">
-              当前证件照
-              <select
-                aria-label="选择打印证件照"
-                value={selected.id}
-                disabled={loading}
-                onChange={(event) => {
-                  const job = jobs.find((item) => item.id === event.target.value);
-                  if (job) selectPhoto(job);
-                }}
-              >
-                {jobs.map((job, index) => (
-                  <option key={job.id} value={job.id}>
-                    {String((pagination.page - 1) * pagination.pageSize + index + 1).padStart(2, "0")} · {job.width} ×{" "}
-                    {job.height} {formatJobUnit(job.unit)}
-                  </option>
-                ))}
-              </select>
-            </label>
+
+            <div className="mobile-photo-strip" role="listbox" aria-label="选择打印证件照">
+              {jobs.map((job, index) => {
+                const active = selected.id === job.id;
+                const num = String((pagination.page - 1) * pagination.pageSize + index + 1).padStart(2, "0");
+                return (
+                  <button
+                    key={job.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={active ? "mobile-photo-pill active" : "mobile-photo-pill"}
+                    onClick={() => selectPhoto(job)}
+                    disabled={loading}
+                  >
+                    <small>#{num}</small>
+                    <strong>
+                      {job.width}×{job.height} {formatJobUnit(job.unit)}
+                    </strong>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="result-list">
               {jobs.map((job, index) => (
                 <button
@@ -550,7 +673,20 @@ export default function PrintPage() {
                       <span>请增大相纸尺寸后查看排版效果。</span>
                     </div>
                   ) : (
-                    <canvas ref={sheetCanvasRef} aria-label="便利店打印版预览" />
+                    <>
+                      <canvas ref={sheetCanvasRef} aria-label="便利店打印版预览" />
+                      {canDownload && (
+                        <button
+                          type="button"
+                          className="stage-zoom-btn"
+                          onClick={openZoomModal}
+                          aria-label="放大预览或长按保存打印版"
+                        >
+                          <Icon name="expand" size={14} />
+                          <span>放大 / 长按存图</span>
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -603,25 +739,29 @@ export default function PrintPage() {
                       横竖互换
                     </button>
                   </div>
-                  <select
-                    aria-label="相纸尺寸预设"
-                    className="print-preset-select"
-                    value={activePresetId}
-                    onChange={(event) => {
-                      const preset = PRINT_SHEET_PRESETS.find((p) => p.id === event.target.value);
-                      if (preset) {
-                        setSheetWidthDraft(String(preset.widthMm));
-                        setSheetHeightDraft(String(preset.heightMm));
-                      }
-                    }}
-                  >
-                    <option value="custom">自定义尺寸</option>
-                    {PRINT_SHEET_PRESETS.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
-                        {preset.name}
-                      </option>
-                    ))}
-                  </select>
+
+                  <div className="sheet-preset-pills" role="group" aria-label="常用相纸尺寸">
+                    {PRINT_SHEET_PRESETS.map((preset) => {
+                      const active = activePresetId === preset.id;
+                      const label = preset.name.split(" · ")[0].replace(" (便利店默认)", "");
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={active ? "preset-chip active" : "preset-chip"}
+                          aria-pressed={active}
+                          onClick={() => {
+                            setSheetWidthDraft(String(preset.widthMm));
+                            setSheetHeightDraft(String(preset.heightMm));
+                          }}
+                        >
+                          <span>{label}</span>
+                          <small>{preset.widthMm}×{preset.heightMm}</small>
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <div className="dimension-inputs print-dimension-inputs">
                     <label>
                       宽度 <span>mm</span>
@@ -734,16 +874,23 @@ export default function PrintPage() {
                   </div>
                 </div>
 
+                {saveNotice && <p className="edit-note">{saveNotice}</p>}
+
                 <button
                   type="button"
                   className="primary-action download-action"
-                  onClick={downloadPrintSheet}
+                  onClick={handleSaveOrSharePrint}
                   disabled={!canDownload}
                 >
                   {downloading ? (
                     <>
                       <span className="button-spinner" />
-                      正在生成打印版…
+                      正在生成 600 DPI 打印版…
+                    </>
+                  ) : shareSupported ? (
+                    <>
+                      <Icon name="share" size={18} />
+                      保存打印版到相册 / 分享
                     </>
                   ) : (
                     <>
@@ -752,6 +899,17 @@ export default function PrintPage() {
                     </>
                   )}
                 </button>
+                {shareSupported && (
+                  <button
+                    type="button"
+                    className="text-action secondary-download-link"
+                    onClick={handleDirectDownloadPrint}
+                    disabled={!canDownload}
+                  >
+                    <Icon name="download" size={15} />
+                    直接下载 PNG 文件
+                  </button>
+                )}
                 <p className="download-note">
                   便利店打印提示：选择 L 判 (89×127mm)，勾选“原尺寸 / 不自动放大裁切”以保持精准尺寸。
                 </p>
@@ -759,6 +917,16 @@ export default function PrintPage() {
             </div>
           </div>
         </section>
+      )}
+
+      {modalPreviewUrl && layout && photoMm && (
+        <ImagePreviewModal
+          url={modalPreviewUrl}
+          title={`便利店打印版 · ${layout.sheetWidthMm}×${layout.sheetHeightMm} mm (${layout.totalCount} 张)`}
+          subtitle={`${layout.canvasWidthPx} × ${layout.canvasHeightPx} px · ${layout.dpi} DPI · 长按图片存入相册`}
+          onDownload={handleDirectDownloadPrint}
+          onClose={closeZoomModal}
+        />
       )}
     </AppShell>
   );

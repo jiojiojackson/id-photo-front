@@ -11,6 +11,7 @@ let version = 0;
 
 async function status(query = '', { counts = { queued: 2, processing: 0, completed: 27, failed: 1, total: 30 }, position = 0 } = {}) {
   const queries = [], healthCalls = [];
+  let beginCalls = 0;
   const sql = async (strings, ...values) => {
     const statement = strings.join('?').trim();
     queries.push({ statement, values });
@@ -20,14 +21,14 @@ async function status(query = '', { counts = { queued: 2, processing: 0, complet
     if (statement.startsWith('SELECT id, request_id')) return [{ id: 'test result', status: 'completed', width: 295, height: 413 }];
     return [];
   };
-  sql.begin = async callback => callback(async () => []);
+  sql.begin = async callback => { beginCalls++; return callback(async () => []); };
   globalThis.__statusDependencies = {
     sql, getBackendHealth: async (...args) => { healthCalls.push(args); return { location:'modal',configured:true,reachable:true }; },
     NextResponse: { json: (body, options = {}) => new Response(JSON.stringify(body), { status: options.status || 200 }) },
   };
   const module = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}#${version++}`);
   const response = await module.GET(new Request('https://example.test/api/jobs/status?' + query));
-  return { response, body: await response.json(), queries, healthCalls };
+  return { response, body: await response.json(), queries, healthCalls, beginCalls };
 }
 
 test('completed library uses its own total and paginates in stable order', async () => {
@@ -65,4 +66,12 @@ test('old backend query parameters cannot switch health checks away from Modal',
   assert.equal(result.body.backend.configured,true);
   assert.deepEqual(result.healthCalls,[[]]);
   assert.equal(result.body.backends,undefined);
+});
+test('lite mode skips stale worker write locks and external Modal health checks', async () => {
+  const result = await status('status=completed&lite=1&page=1&pageSize=6');
+  assert.equal(result.response.status, 200);
+  assert.equal(result.body.backend, null);
+  assert.equal(result.healthCalls.length, 0);
+  assert.equal(result.beginCalls, 0);
+  assert.equal(result.body.pagination.total, 27);
 });

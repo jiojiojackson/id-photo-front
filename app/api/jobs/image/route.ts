@@ -18,12 +18,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "读取结果图片失败" }, { status: 502 });
     }
     console.info("[R2]", { operation: "read-result", status: response.status, requestId: response.headers.get("cf-ray") || response.headers.get("x-amz-request-id") });
-    return new NextResponse(await response.arrayBuffer(), {
-      headers: {
-        "Content-Type": response.headers.get("content-type") || "image/png",
-        "Cache-Control": "private, max-age=300",
-      },
-    });
+    const headers: Record<string, string> = {
+      "Content-Type": response.headers.get("content-type") || "image/png",
+      "Cache-Control": "private, max-age=3600, stale-while-revalidate=86400",
+    };
+    const contentLength = response.headers.get("content-length");
+    if (contentLength) headers["Content-Length"] = contentLength;
+    return new NextResponse(response.body, { headers });
   } catch (error) {
     console.error("[JobImage]", error);
     return NextResponse.json({ error: "读取结果图片失败" }, { status: 500 });

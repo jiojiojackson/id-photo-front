@@ -91,27 +91,126 @@ export default function JobsPage() {
   }
 
   return <AppShell>
-    <div className="page-heading"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>任务，一目了然。</h1><p>进度自动更新，完成后即可下载。</p></div><Link className="secondary-action" href="/create"><Icon name="plus" size={18} />新建任务</Link></div>
+    <div className="page-heading">
+      <div>
+        <div className="eyebrow">YOUR WORKSPACE</div>
+        <h1>任务，一目了然。</h1>
+        <p>进度自动更新，完成后可直接换底色或制作打印版。</p>
+      </div>
+      <Link className="secondary-action" href="/create"><Icon name="plus" size={18} />新建任务</Link>
+    </div>
     <section className="stats-grid" aria-label="任务统计">
-      {[["queued", "等待处理"], ["processing", "正在处理"], ["completed", "已完成"], ["failed", "处理失败"]].map(([key, label]) => <div className={`stat-card stat-${key}`} key={key}><span><i />{label}</span><strong>{counts[key as keyof Counts]}</strong></div>)}
+      {[["queued", "等待处理"], ["processing", "正在处理"], ["completed", "已完成"], ["failed", "处理失败"]].map(([key, label]) => (
+        <div className={`stat-card stat-${key}`} key={key}>
+          <span><i />{label}</span>
+          <strong>{counts[key as keyof Counts]}</strong>
+        </div>
+      ))}
     </section>
     <section className="panel execution-panel">
-      <div className="processing-bar"><div><span className={`status-dot ${busy ? "active" : ""}`} /><div><strong>{workerStatus === "starting" ? "正在启动制作服务" : busy ? "照片正在制作中" : counts.queued ? `${counts.queued} 张照片等待制作` : "所有任务已就绪"}</strong><span>{busy ? workerStatus === "starting" ? "首次启动需要加载模型，进度会自动更新" : "进度会自动更新，稍等片刻" : counts.queued ? "准备好了，即可开始处理" : "添加新照片，或前往照片库"}</span></div></div><button className="primary-action" onClick={startProcessing} disabled={!counts.queued || busy || starting || loading || !backendConfigured}>{starting ? <><span className="button-spinner" />正在启动</> : busy ? workerStatus === "starting" ? "正在启动…" : "正在处理…" : <>开始处理<Icon name="arrow-right" size={18} /></>}</button></div>
+      <div className="processing-bar">
+        <div>
+          <span className={`status-dot ${busy ? "active" : ""}`} />
+          <div>
+            <strong>
+              {workerStatus === "starting"
+                ? "正在启动制作服务"
+                : busy
+                  ? "照片正在制作中"
+                  : counts.queued
+                    ? `${counts.queued} 张照片等待制作`
+                    : "所有任务已就绪"}
+            </strong>
+            <span>
+              {busy
+                ? workerStatus === "starting"
+                  ? "首次启动需要加载模型，进度会自动更新"
+                  : "进度会自动更新，稍等片刻"
+                : counts.queued
+                  ? "准备好了，即可开始处理"
+                  : "添加新照片，或前往照片库"}
+            </span>
+          </div>
+        </div>
+        <button className="primary-action" onClick={startProcessing} disabled={!counts.queued || busy || starting || loading || !backendConfigured}>
+          {starting ? (
+            <><span className="button-spinner" />正在启动</>
+          ) : busy ? (
+            workerStatus === "starting" ? "正在启动…" : "正在处理…"
+          ) : (
+            <>开始处理<Icon name="arrow-right" size={18} /></>
+          )}
+        </button>
+      </div>
     </section>
     {notice && <div className="notice" role="status"><Icon name="check" size={18} />{notice}</div>}
     {(error || actionError) && <div className="error" role="alert">{error || actionError}</div>}
     {backendError && <div className="error" role="alert">{backendError}</div>}
     <section className="panel queue-panel" aria-busy={loading}>
-      <div className="queue-head"><div><h2>任务记录</h2><span className="muted">{counts.total} 项任务</span></div><div className="queue-head-actions"><button className="icon-button" aria-label="刷新任务" title="刷新任务" onClick={() => setRefreshKey(key => key + 1)} disabled={loading}><Icon name="refresh" size={18} /></button><button className="quiet-button" onClick={() => setConfirmClear(true)} disabled={clearing || busy || !counts.total}><Icon name="trash" size={16} /><span>清空记录</span></button></div></div>
-      <div className="filter-strip" role="group" aria-label="任务状态筛选">{FILTERS.map(([value, label]) => <button key={value} className={filter === value ? "active" : ""} aria-pressed={filter === value} onClick={() => { setFilter(value); setPage(1); }}>{label}</button>)}</div>
+      <div className="queue-head">
+        <div>
+          <h2>任务记录</h2>
+          <span className="muted">{counts.total} 项任务</span>
+        </div>
+        <div className="queue-head-actions">
+          <button className="icon-button" aria-label="刷新任务" title="刷新任务" onClick={() => setRefreshKey(key => key + 1)} disabled={loading}>
+            <Icon name="refresh" size={18} />
+          </button>
+          <button className="quiet-button" onClick={() => setConfirmClear(true)} disabled={clearing || busy || !counts.total}>
+            <Icon name="trash" size={16} />
+            <span>清空记录</span>
+          </button>
+        </div>
+      </div>
+      <div className="filter-strip" role="group" aria-label="任务状态筛选">
+        {FILTERS.map(([value, label]) => (
+          <button key={value} className={filter === value ? "active" : ""} aria-pressed={filter === value} onClick={() => { setFilter(value); setPage(1); }}>
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="job-table-head"><span>照片尺寸</span><span>创建时间</span><span>状态</span><span>操作</span></div>
-      {loading && !jobs.length ? <div className="empty-state"><div className="spinner" /><p>正在读取任务…</p></div> : !jobs.length ? <div className="empty-state"><div className="empty-icon"><Icon name="queue" size={28} /></div><h3>{filter ? "这里暂时没有任务" : "还没有开始的故事"}</h3><p>{filter ? "试试查看其他状态的任务。" : "上传一张照片，制作你的第一张证件照。"}</p>{!filter && <Link className="secondary-action" href="/create"><Icon name="plus" size={17} />开始制作</Link>}</div> : <div className="job-list">{jobs.map(job => <div className="job-row" key={job.id}>
-        <div className="job-size"><span className="job-photo-icon"><Icon name="photo" size={21} /></span><div><strong>{job.width} × {job.height}<small> {formatJobUnit(job.unit)}</small></strong><span>{job.status === "queued" ? "等待制作" : "高清证件照"}</span></div></div>
-        <time dateTime={job.created_at}>{date(job.created_at)}</time>
-        <span className={`job-status ${job.status}`}><i />{LABELS[job.status]}</span>
-        <div className="job-row-action">{job.status === "completed" ? <Link className="text-action" href={`/results?job=${encodeURIComponent(job.id)}`}>查看照片<Icon name="chevron-right" size={16} /></Link> : <span className="muted">{job.status === "failed" ? "需重新制作" : "等待完成"}</span>}</div>
-        {job.error && <p className="job-error">{job.error}</p>}
-      </div>)}</div>}
+      {loading && !jobs.length ? (
+        <div className="empty-state"><div className="spinner" /><p>正在读取任务…</p></div>
+      ) : !jobs.length ? (
+        <div className="empty-state">
+          <div className="empty-icon"><Icon name="queue" size={28} /></div>
+          <h3>{filter ? "这里暂时没有任务" : "还没有开始的故事"}</h3>
+          <p>{filter ? "试试查看其他状态的任务。" : "上传一张照片，制作你的第一张证件照。"}</p>
+          {!filter && <Link className="secondary-action" href="/create"><Icon name="plus" size={17} />开始制作</Link>}
+        </div>
+      ) : (
+        <div className="job-list">
+          {jobs.map(job => (
+            <div className="job-row" key={job.id}>
+              <div className="job-size">
+                <span className="job-photo-icon"><Icon name="photo" size={21} /></span>
+                <div>
+                  <strong>{job.width} × {job.height}<small> {formatJobUnit(job.unit)}</small></strong>
+                  <span>{job.status === "queued" ? "等待制作" : "高清证件照"}</span>
+                </div>
+              </div>
+              <time dateTime={job.created_at}>{date(job.created_at)}</time>
+              <span className={`job-status ${job.status}`}><i />{LABELS[job.status]}</span>
+              <div className="job-row-action">
+                {job.status === "completed" ? (
+                  <div className="job-action-links">
+                    <Link className="text-action" href={`/results?job=${encodeURIComponent(job.id)}`}>
+                      查看照片<Icon name="chevron-right" size={15} />
+                    </Link>
+                    <Link className="job-print-chip" href={`/print?job=${encodeURIComponent(job.id)}`} aria-label={`为 ${job.width}×${job.height} 制作打印版`}>
+                      <Icon name="printer" size={14} />打印版
+                    </Link>
+                  </div>
+                ) : (
+                  <span className="muted">{job.status === "failed" ? "需重新制作" : "等待完成"}</span>
+                )}
+              </div>
+              {job.error && <p className="job-error">{job.error}</p>}
+            </div>
+          ))}
+        </div>
+      )}
       <Pagination data={pagination} onChange={setPage} disabled={loading} />
     </section>
     {confirmClear && <ConfirmDialog total={counts.total} busy={clearing} onClose={closeConfirm} onConfirm={clearHistory} />}
